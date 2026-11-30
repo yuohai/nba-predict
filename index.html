@@ -116,6 +116,16 @@ tr.detail td { background: var(--surface-2); white-space: normal; }
 .mini .n { font-family: var(--font-display); font-weight: 700; color: var(--muted); text-align: right; }
 .mini .real { font-size: 12px; color: var(--muted); }
 
+.stand th, .stand td { padding: 7px 10px; }
+.stand tr.cutline td { border-top: 2px solid var(--accent); }
+.stand tr.out td { color: var(--muted); }
+.stand .rk { font-family: var(--font-display); font-weight: 800; font-size: 17px; color: var(--muted); }
+.stand caption { text-align: left; padding: 12px 12px 4px; font-family: var(--font-display); font-weight: 800; font-size: 22px; letter-spacing: .03em; }
+.stand.E caption { color: var(--east); } .stand.W caption { color: var(--west); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.score-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
+
 section.panel { display: grid; gap: 14px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
 .card h3 { font-size: 17px; }
@@ -129,7 +139,7 @@ section.panel { display: grid; gap: 14px; }
   <header class="top">
     <div class="eyebrow">2026–27 例行賽 · 明星賽前戰績</div>
     <h1>NBA 明星賽前排名預測</h1>
-    <p class="sub">猜東、西區明星賽前的第 1～10 名。送出後就鎖定不能改，明星賽一到，主辦人公布實際排名，排行榜自動算分。</p>
+    <p class="sub">猜東、西區明星賽前的第 1～10 名。送出後就鎖定不能改。賽季中排行榜會依目前戰績算暫時分數，明星賽一到，主辦人公布實際排名後定案。</p>
     <div class="rules">
       <span class="rule"><span class="pt p3">+3</span>球隊和名次都對</span>
       <span class="rule"><span class="pt p1">+1</span>球隊有進前十，名次不對</span>
@@ -140,6 +150,7 @@ section.panel { display: grid; gap: 14px; }
 
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-predict" data-tab="predict" aria-selected="true">我的預測</button>
+    <button role="tab" id="tab-stand" data-tab="stand" aria-selected="false">目前戰績</button>
     <button role="tab" id="tab-board" data-tab="board" aria-selected="false">排行榜</button>
     <button role="tab" id="tab-admin" data-tab="admin" aria-selected="false" hidden>主辦人工具</button>
   </nav>
@@ -147,6 +158,7 @@ section.panel { display: grid; gap: 14px; }
   <div id="status" class="notice" hidden></div>
 
   <section class="panel" id="panel-predict"></section>
+  <section class="panel" id="panel-stand" hidden></section>
   <section class="panel" id="panel-board" hidden></section>
   <section class="panel" id="panel-admin" hidden></section>
 </div>
@@ -175,6 +187,7 @@ const S = {
   draft: { name: "", E: empty10(), W: empty10() },
   actual: { E: empty10(), W: empty10() },
   mine: null, active: {}, confirming: false, submitting: false, msg: null, copyText: null, openRow: null,
+  live: null, liveErr: false, compare: null,
 };
 
 // ---------- local storage: unsent draft + this device's submitted entry ----------
@@ -197,6 +210,32 @@ function scoreConf(pred, act) {
 }
 const isFull = (a) => Array.isArray(a) && a.length === N && a.every(Boolean);
 const actualReady = () => isFull(S.config.actualE) && isFull(S.config.actualW);
+// What to score against: the organizer's published standings, otherwise today's live standings
+function basis() {
+  if (actualReady()) return { E: S.config.actualE, W: S.config.actualW, final: true };
+  if (S.live && S.live.E.length >= N && S.live.W.length >= N) return { E: S.live.E.slice(0, N), W: S.live.W.slice(0, N), final: false };
+  return null;
+}
+
+// ---------- live standings (ESPN public feed) ----------
+const ESPN_CODE = { NY: "NYK", WSH: "WAS", SA: "SAS", GS: "GSW", NO: "NOP", UTAH: "UTA" };
+async function loadLive() {
+  try {
+    const r = await fetch("https://site.api.espn.com/apis/v2/sports/basketball/nba/standings", { cache: "no-store" }).then((x) => x.json());
+    const out = { E: [], W: [], info: {}, at: new Date().toISOString() };
+    for (const c of r.children || []) {
+      const conf = /east/i.test(c.name) ? "E" : "W";
+      const rows = (c.standings?.entries || []).map((e) => {
+        const s = Object.fromEntries(e.stats.map((x) => [x.name, x.displayValue]));
+        return { code: ESPN_CODE[e.team.abbreviation] || e.team.abbreviation, seed: Number(s.playoffSeed) || 99, w: s.wins, l: s.losses, gb: s.gamesBehind, streak: s.streak };
+      }).filter((x) => TEAM[x.code] && TEAM[x.code].conf === conf).sort((a, b) => a.seed - b.seed);
+      out[conf] = rows.map((x) => x.code);
+      rows.forEach((x) => out.info[x.code] = x);
+    }
+    S.live = out; S.liveErr = false;
+  } catch { S.liveErr = true; }
+  render();
+}
 const deadline = () => S.config.deadline ? new Date(S.config.deadline) : null;
 const closed = () => { const d = deadline(); return !!d && Date.now() >= d.getTime(); };
 
@@ -255,8 +294,15 @@ function renderPredict() {
   const m = S.mine;
   if (m) {
     const share = makeShareText(m.name, m.E, m.W);
+    const b = basis();
+    let scoreHTML = "";
+    if (b) {
+      const e = scoreConf(m.E, b.E), w = scoreConf(m.W, b.W);
+      scoreHTML = `<div class="score-line"><span>${b.final ? "最終得分" : "目前暫時得分"}</span><span class="big">${e.pts + w.pts}</span><span class="msg">東區 ${e.pts} · 西區 ${w.pts} · 完全命中 ${e.exact + w.exact} 隊${b.final ? "" : "（依目前戰績，會隨排名變動）"}</span></div>`;
+    }
     el.innerHTML = `<div class="card"><div class="actions"><span class="locked-badge">已鎖定</span><span class="msg">${esc(m.name)} · ${fmtTime(m.submittedAt)} 送出</span></div>
-      <p class="msg" style="margin:0">預測送出後就不能修改。截止後可以在「排行榜」看到所有人的預測。</p></div>
+      ${scoreHTML}
+      <p class="msg" style="margin:0">預測送出後就不能修改。到「目前戰績」可以對照每一隊現在的排名。</p></div>
       <div class="boards">${readonlyBoard("E", m.E)}${readonlyBoard("W", m.W)}</div>
       <div class="actions"><button class="btn" id="copyLocked">複製預測文字（貼到 DC 炫耀）</button><button class="btn" id="forgetMine">這台裝置要幫別人填</button></div>
       ${copyArea(share)}`;
@@ -308,7 +354,7 @@ async function submit() {
 
 // ---------- leaderboard ----------
 function rankedEntries() {
-  const aE = S.config.actualE, aW = S.config.actualW;
+  const b = basis(), aE = b.E, aW = b.W;
   const scored = S.picks.map((p) => {
     const e = scoreConf(p.E, aE), w = scoreConf(p.W, aW);
     return { ...p, e, w, total: e.pts + w.pts, exact: e.exact + w.exact };
@@ -318,10 +364,10 @@ function rankedEntries() {
   scored.forEach((s, i) => { if (i === 0 || s.total !== scored[i - 1].total || s.exact !== scored[i - 1].exact) place = i + 1; s.place = place; });
   return scored;
 }
-function miniList(conf, pred, act, per) {
+function miniList(conf, pred, act, per, label = "實際") {
   return `<div class="mini ${conf}"><h4>${CONF[conf].name}</h4><ol>` + pred.map((c, i) => {
     const p = per ? per[i] : null;
-    const real = act && act[i] ? `<span class="real">實際：${TEAM[act[i]].name}</span>` : "";
+    const real = act && act[i] ? `<span class="real">${label}：${TEAM[act[i]].name}</span>` : "";
     return `<li><span class="n">${i + 1}</span><span>${TEAM[c]?.name || c} ${real}</span>${p == null ? "<span></span>" : `<span class="pt p${p}">${p ? "+" + p : 0}</span>`}</li>`;
   }).join("") + `</ol></div>`;
 }
@@ -338,11 +384,12 @@ function renderBoard() {
     el.innerHTML = html;
     return;
   }
-  const ready = actualReady();
+  const b = basis(), ready = !!b;
   if (!S.picksLoaded) html += `<div class="notice">讀取中…</div>`;
   else if (!S.picks.length) html += `<div class="notice">沒有人送出預測。</div>`;
   else {
-    if (!ready) html += `<div class="notice">主辦人還沒公布實際排名，公布後就會算分。點名字可以看他的預測。</div>`;
+    if (!ready) html += `<div class="notice">${S.liveErr ? "讀不到目前戰績，暫時無法算分。" : "讀取目前戰績中…"}點名字可以看他的預測。</div>`;
+    else if (!b.final) html += `<div class="notice"><strong>暫時分數</strong>：依目前戰績計算${S.live ? `（${fmtTime(S.live.at)} 更新）` : ""}，會隨各隊排名變動；明星賽時主辦人公布正式排名後定案。點名字可以看他每一格的得分。</div>`;
     const rows = ready ? rankedEntries() : S.picks;
     html += `<div class="table-wrap"><table><thead><tr>${ready ? `<th>名次</th>` : ""}<th>預測人</th>${ready ? `<th class="num">總分</th><th class="num">東區</th><th class="num">西區</th><th class="num">完全命中</th>` : `<th>送出時間</th>`}</tr></thead><tbody>`;
     rows.forEach((r, idx) => {
@@ -350,13 +397,52 @@ function renderBoard() {
       html += `<tr class="row${isMe ? " me" : ""}" data-row="${idx}">${ready ? `<td><span class="place${r.place === 1 ? " p1st" : ""}">${r.place}</span></td>` : ""}<td><strong>${esc(r.name)}</strong>${isMe ? ` <span class="msg">（你）</span>` : ""}</td>` +
         (ready ? `<td class="num"><span class="big">${r.total}</span></td><td class="num">${r.e.pts}</td><td class="num">${r.w.pts}</td><td class="num">${r.exact}</td>` : `<td>${fmtTime(r.submittedAt)}</td>`) + `</tr>`;
       if (S.openRow === r.name) {
-        html += `<tr class="detail"><td colspan="${ready ? 6 : 2}"><div class="detail-grid">${miniList("E", r.E, ready ? S.config.actualE : null, ready ? r.e.per : null)}${miniList("W", r.W, ready ? S.config.actualW : null, ready ? r.w.per : null)}</div></td></tr>`;
+        const label = ready && !b.final ? "目前" : "實際";
+        html += `<tr class="detail"><td colspan="${ready ? 6 : 2}"><div class="detail-grid">${miniList("E", r.E, ready ? b.E : null, ready ? r.e.per : null, label)}${miniList("W", r.W, ready ? b.W : null, ready ? r.w.per : null, label)}</div></td></tr>`;
       }
     });
     html += `</tbody></table></div>`;
     if (ready) html += `<div class="msg">同分時，完全命中多的排前面；再同分就比誰早送出。</div>`;
   }
-  if (ready) html += `<h3 style="margin-top:8px">實際排名${S.config.actualUpdatedAt ? ` <span class="msg">（${esc(S.config.actualUpdatedAt)}）</span>` : ""}</h3><div class="boards">${readonlyBoard("E", S.config.actualE)}${readonlyBoard("W", S.config.actualW)}</div>`;
+  if (ready && b.final) html += `<h3 style="margin-top:8px">實際排名${S.config.actualUpdatedAt ? ` <span class="msg">（${esc(S.config.actualUpdatedAt)}）</span>` : ""}</h3><div class="boards">${readonlyBoard("E", S.config.actualE)}${readonlyBoard("W", S.config.actualW)}</div>`;
+  el.innerHTML = html;
+}
+
+// ---------- current standings, with one person's picks alongside ----------
+function compareList() {
+  const list = S.picks.map((p) => ({ name: p.name, E: p.E, W: p.W }));
+  if (S.mine && !list.some((p) => p.name === S.mine.name)) list.unshift({ name: S.mine.name, E: S.mine.E, W: S.mine.W });
+  return list;
+}
+function standTable(conf, who) {
+  const top = S.live[conf].slice(0, N);
+  let html = `<div class="table-wrap"><table class="stand ${conf}"><caption>${CONF[conf].name}</caption><thead><tr><th class="num">#</th><th>球隊</th><th class="num">勝-敗</th><th class="num">勝差</th>${who ? `<th class="num">預測</th><th class="num">分</th>` : ""}</tr></thead><tbody>`;
+  S.live[conf].forEach((c, i) => {
+    const x = S.live.info[c];
+    let mine = "";
+    if (who) {
+      const k = who[conf].indexOf(c);
+      const pts = k < 0 || i >= N ? 0 : k === i ? 3 : 1;
+      mine = k < 0 ? `<td class="num msg">—</td><td></td>` : `<td class="num">第 ${k + 1}</td><td class="num"><span class="pt p${pts}">${pts ? "+" + pts : 0}</span></td>`;
+    }
+    html += `<tr class="${i === N ? "cutline " : ""}${i >= N ? "out" : ""}"><td class="num"><span class="rk">${i + 1}</span></td><td><b>${TEAM[c].name}</b> <span class="abbr">${c}</span></td><td class="num">${esc(x.w)}-${esc(x.l)}</td><td class="num">${esc(x.gb)}</td>${mine}</tr>`;
+  });
+  return html + `</tbody></table></div>`;
+}
+function renderStand() {
+  const el = $("#panel-stand");
+  if (!S.live) { el.innerHTML = `<div class="notice">${S.liveErr ? "讀不到目前戰績，稍後再試。" : "讀取目前戰績中…"}</div>`; return; }
+  const list = compareList();
+  if (S.compare == null && S.mine) S.compare = S.mine.name;
+  const who = list.find((p) => p.name === S.compare) || null;
+  let html = `<div class="toolbar">`;
+  if (list.length) html += `<label for="compareSel">對照：</label><select id="compareSel"><option value="">不對照</option>${list.map((p) => `<option value="${esc(p.name)}" ${who && who.name === p.name ? "selected" : ""}>${esc(p.name)}${S.mine && S.mine.name === p.name ? "（你）" : ""}</option>`).join("")}</select>`;
+  html += `<span class="msg">資料來源 ESPN · ${fmtTime(S.live.at)} 更新 · 橘線以下是第 11 名之後</span></div>`;
+  if (who) {
+    const b = basis();
+    if (b) { const e = scoreConf(who.E, b.E), w = scoreConf(who.W, b.W); html += `<div class="score-line"><span>${esc(who.name)} ${b.final ? "最終得分" : "目前暫時得分"}</span><span class="big">${e.pts + w.pts}</span><span class="msg">東區 ${e.pts} · 西區 ${w.pts} · 完全命中 ${e.exact + w.exact} 隊</span></div>`; }
+  }
+  html += `<div class="boards">${standTable("E", who)}${standTable("W", who)}</div>`;
   el.innerHTML = html;
 }
 
@@ -375,13 +461,13 @@ function renderAdmin() {
 function render() {
   document.querySelectorAll("nav.tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)));
   $("#tab-admin").hidden = S.tab !== "admin";
-  ["predict", "board", "admin"].forEach((t) => $("#panel-" + t).hidden = S.tab !== t);
+  ["predict", "stand", "board", "admin"].forEach((t) => $("#panel-" + t).hidden = S.tab !== t);
   const st = $("#status");
   if (S.setupError) { st.hidden = false; st.className = "notice warn"; st.innerHTML = S.setupError; }
   else st.hidden = true;
   const focusId = document.activeElement && document.activeElement.id;
   const caret = focusId === "nameInput" ? document.activeElement.selectionStart : null;
-  renderPredict(); renderBoard(); if (S.tab === "admin") renderAdmin();
+  renderPredict(); renderStand(); renderBoard(); if (S.tab === "admin") renderAdmin();
   if (focusId) { const f = document.getElementById(focusId); if (f) { f.focus(); if (caret != null && f.setSelectionRange) f.setSelectionRange(caret, caret); } }
 }
 function setTab(t) { S.tab = t; render(); }
@@ -399,7 +485,7 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.tab) return setTab(t.dataset.tab);
   if (t.dataset.pk) return pickerAction(t.dataset.pk, t.dataset.act, Number(t.dataset.i), t.dataset.code);
   if (t.dataset.row != null) {
-    const rows = actualReady() ? rankedEntries() : S.picks;
+    const rows = basis() ? rankedEntries() : S.picks;
     const name = rows[Number(t.dataset.row)]?.name;
     S.openRow = S.openRow === name ? null : name; return render();
   }
@@ -413,6 +499,9 @@ document.addEventListener("click", (ev) => {
     case "copySnippet": return doCopy(`"actualE": ${JSON.stringify(S.actual.E)},\n"actualW": ${JSON.stringify(S.actual.W)},\n"actualUpdatedAt": "${new Date().toLocaleDateString("zh-TW")} 更新"`);
   }
 });
+document.addEventListener("change", (ev) => {
+  if (ev.target.id === "compareSel") { S.compare = ev.target.value; render(); }
+});
 document.addEventListener("input", (ev) => {
   if (ev.target.id === "nameInput") { S.draft.name = ev.target.value; saveDraft(); S.confirming = false; clearTimeout(S._nt); S._nt = setTimeout(render, 250); }
 });
@@ -420,7 +509,10 @@ document.addEventListener("input", (ev) => {
 // ---------- boot ----------
 if (location.hash === "#admin") S.tab = "admin";
 else if (location.hash === "#board") S.tab = "board";
+else if (location.hash === "#stand") S.tab = "stand";
 render();
+loadLive();
+setInterval(loadLive, 10 * 60 * 1000);
 
 (async () => {
   try {
