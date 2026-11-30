@@ -14,6 +14,7 @@
   --line: #d9dce5; --accent: #e2570f; --accent-ink: #ffffff;
   --east: #1d5bbf; --east-soft: #e3ecfb; --west: #b8332a; --west-soft: #f9e4e2;
   --good: #1d8a4c; --good-soft: #dff3e7; --ok: #a87400; --ok-soft: #fbf0d4; --bad-soft: #eceef2;
+  --near: #0b7285; --near-soft: #dcf1f4;
   --font-display: "Barlow Condensed", "Arial Narrow", "Noto Sans TC", sans-serif;
   --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
   color-scheme: light;
@@ -23,6 +24,7 @@
   --line: #2b3346; --accent: #ff7a33; --accent-ink: #1a0d04;
   --east: #78a8ff; --east-soft: #1b2a47; --west: #ff8a7d; --west-soft: #3d2022;
   --good: #4fca86; --good-soft: #173526; --ok: #e9b73f; --ok-soft: #3a2f13; --bad-soft: #222a3a;
+  --near: #5cc8d8; --near-soft: #14323a;
   color-scheme: dark; } }
 
 * { box-sizing: border-box; }
@@ -42,6 +44,7 @@ h1 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
 .rule { display: inline-flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px 4px 4px; font-size: 13px; }
 .pt { font-family: var(--font-display); font-weight: 800; font-size: 15px; min-width: 30px; height: 24px; border-radius: 999px; display: inline-grid; place-items: center; padding: 0 6px; font-variant-numeric: tabular-nums; }
 .pt.p3 { background: var(--good-soft); color: var(--good); }
+.pt.p2 { background: var(--near-soft); color: var(--near); }
 .pt.p1 { background: var(--ok-soft); color: var(--ok); }
 .pt.p0 { background: var(--bad-soft); color: var(--muted); }
 
@@ -142,7 +145,8 @@ section.panel { display: grid; gap: 14px; }
     <p class="sub">猜東、西區明星賽前的第 1～10 名。送出後就鎖定不能改。賽季中排行榜會依目前戰績算暫時分數，明星賽一到，主辦人公布實際排名後定案。</p>
     <div class="rules">
       <span class="rule"><span class="pt p3">+3</span>球隊和名次都對</span>
-      <span class="rule"><span class="pt p1">+1</span>球隊有進前十，名次不對</span>
+      <span class="rule"><span class="pt p2">+2</span>名次只差 1 名</span>
+      <span class="rule"><span class="pt p1">+1</span>球隊有進前十，名次差 2 名以上</span>
       <span class="rule"><span class="pt p0">0</span>球隊沒進前十</span>
       <span class="rule"><span class="pt p0">60</span>滿分</span>
     </div>
@@ -204,8 +208,14 @@ S.mine = load("nba-mine");
 const saveDraft = () => store("nba-draft", S.draft);
 
 // ---------- scoring ----------
+// 3 = exact rank, 2 = off by one, 1 = in the top 10 elsewhere, 0 = missed the top 10
+function slotPts(predRank, actRank) {
+  if (predRank < 0 || actRank < 0 || actRank >= N) return 0;
+  const d = Math.abs(predRank - actRank);
+  return d === 0 ? 3 : d === 1 ? 2 : 1;
+}
 function scoreConf(pred, act) {
-  const per = pred.map((c, i) => !c ? 0 : act[i] === c ? 3 : act.includes(c) ? 1 : 0);
+  const per = pred.map((c, i) => !c ? 0 : slotPts(i, act.indexOf(c)));
   return { pts: per.reduce((a, b) => a + b, 0), exact: per.filter((p) => p === 3).length, per };
 }
 const isFull = (a) => Array.isArray(a) && a.length === N && a.every(Boolean);
@@ -422,7 +432,7 @@ function standTable(conf, who) {
     let mine = "";
     if (who) {
       const k = who[conf].indexOf(c);
-      const pts = k < 0 || i >= N ? 0 : k === i ? 3 : 1;
+      const pts = slotPts(k, i);
       mine = k < 0 ? `<td class="num msg">—</td><td></td>` : `<td class="num">第 ${k + 1}</td><td class="num"><span class="pt p${pts}">${pts ? "+" + pts : 0}</span></td>`;
     }
     html += `<tr class="${i === N ? "cutline " : ""}${i >= N ? "out" : ""}"><td class="num"><span class="rk">${i + 1}</span></td><td><b>${TEAM[c].name}</b> <span class="abbr">${c}</span></td><td class="num">${esc(x.w)}-${esc(x.l)}</td><td class="num">${esc(x.gb)}</td>${mine}</tr>`;
